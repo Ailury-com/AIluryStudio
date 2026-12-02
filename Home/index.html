@@ -5216,8 +5216,6 @@
          for (const k in DEF) DK[k] = 'lg' + k[0].toUpperCase() + k.slice(1);
          const items = new Map();
          const glc = document.createElement('canvas');
-         // depth/stencil are never used; preserveDrawingBuffer is unnecessary because we drawImage() from the
-         // GL canvas in the same task that rendered it.
          const attrs = { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false };
          let gl = glc.getContext('webgl2', attrs);
          const isGL2 = !!gl;
@@ -5230,121 +5228,115 @@
          }
          const HDR = isGL2 ? '#version 300 es\n#define GL2\n' : '';
          const VS = HDR + `
-         #ifdef GL2
-         in vec2 aPos;
-         #else
-         attribute vec2 aPos;
-         #endif
-         void main(){ gl_Position = vec4(aPos, 0.0, 1.0); }`;
-            const FS = HDR + `
-         #ifdef GL_FRAGMENT_PRECISION_HIGH
-         precision highp float;
-         #else
-         precision mediump float;
-         #endif
-         #ifdef GL2
-         out vec4 outColor;
-         #define texLod(s,uv,l) textureLod(s,uv,l)
-         #else
-         #define outColor gl_FragColor
-         #define texLod(s,uv,l) texture2D(s,uv)
-         #endif
-         uniform vec2 uSize; uniform vec2 uPx; uniform vec2 uPos; uniform vec2 uScroll; uniform vec2 uTexInv;
-         uniform sampler2D uTex; uniform sampler2D uUnder; uniform sampler2D uOver;
-         uniform vec4 uGeo;      // radius, bezel, thickness, ior
-         uniform vec3 uLook;     // specular, dispersion, magnify
-         uniform vec2 uMisc;     // slab, tint
-         uniform vec2 uLay;      // x: has underlay, y: has overlay
-         uniform vec2 uVpInv;    // 1 / css size of the viewport-space textures
-         uniform vec3 uUnderCol; // page background colour
-         uniform vec4 uBg;       // the glass element's own background colour (rgb + straight alpha)
-         uniform float uBlur;    // gaussian sigma in css px (backdrop-filter blur)
-         uniform vec2 uLod;      // mip level for page / viewport textures (precomputed on the CPU)
-         uniform vec2 uTaps[12]; // precomputed gaussian disc taps (unit sigma)
+            #ifdef GL2
+            in vec2 aPos;
+            #else
+            attribute vec2 aPos;
+            #endif
+            void main(){ gl_Position = vec4(aPos, 0.0, 1.0); }`;
+         const FS = HDR + `
+            #ifdef GL_FRAGMENT_PRECISION_HIGH
+            precision highp float;
+            #else
+            precision mediump float;
+            #endif
+            #ifdef GL2
+            out vec4 outColor;
+            #define texLod(s,uv,l) textureLod(s,uv,l)
+            #else
+            #define outColor gl_FragColor
+            #define texLod(s,uv,l) texture2D(s,uv)
+            #endif
+            uniform vec2 uSize; uniform vec2 uPx; uniform vec2 uPos; uniform vec2 uScroll; uniform vec2 uTexInv;
+            uniform sampler2D uTex; uniform sampler2D uUnder; uniform sampler2D uOver;
+            uniform vec4 uGeo;      // radius, bezel, thickness, ior
+            uniform vec3 uLook;     // specular, dispersion, magnify
+            uniform vec2 uMisc;     // slab, tint
+            uniform vec2 uLay;      // has underlay, has overlay
+            uniform vec2 uVpInv;
+            uniform vec3 uUnderCol;
+            uniform vec4 uBg;       // element background (rgb + straight alpha)
+            uniform float uBlur;    // gaussian sigma in css px
+            uniform vec2 uLod;      // mip level for page / viewport textures
+            uniform vec2 uTaps[12];
       
-         vec3 bgAt(vec2 vp, float lp, float lv){
-            vec3 col = uUnderCol;
-            if (uLay.x > 0.5) col = texLod(uUnder, vp * uVpInv, lv).rgb;
-            vec4 pg = texLod(uTex, (vp + uScroll) * uTexInv, lp);
-            col = pg.rgb + col * (1.0 - pg.a);
-            if (uLay.y > 0.5) {
-               vec4 ov = texLod(uOver, vp * uVpInv, lv);
-               col = ov.rgb + col * (1.0 - ov.a);
-            }
-            return col;
-         }
-         vec3 bg(vec2 pl){
-            vec2 vp = uPos + pl;
-            if (uBlur < 0.3) return bgAt(vp, 0.0, 0.0);
-            vec3 acc = vec3(0.0);
-            for (int i = 0; i < 12; i++)
-               acc += bgAt(vp + uBlur * uTaps[i], uLod.x, uLod.y);
-            return acc / 12.0;
-         }
-      
-         float sdRR(vec2 p, vec2 c, vec2 hs, float r){
-            vec2 q = abs(p - c) - (hs - r);
-            return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
-         }
-         vec2 refr(vec3 N, float ior, float h, float slab){
-            vec3 R = refract(vec3(0.0, 0.0, -1.0), N, 1.0 / ior);
-            return R.xy * (h + slab) / max(-R.z, 1e-3);
-         }
-         void main(){
-            vec2 p = vec2(gl_FragCoord.x, uPx.y - gl_FragCoord.y) * uSize / uPx;
-            float aa = uSize.x / uPx.x;
-            vec2 hs = uSize * 0.5; vec2 c = hs;
-            float rad = uGeo.x, bezel = uGeo.y, th = uGeo.z, ior = uGeo.w;
-            float sd = sdRR(p, c, hs, rad);
-            if (sd > aa) { outColor = vec4(0.0); return; }
-            float depth = max(-sd, 0.0);
-      
-            vec2 d = p - c; vec2 q = abs(d) - (hs - rad);
-            vec2 sg = vec2(d.x < 0.0 ? -1.0 : 1.0, d.y < 0.0 ? -1.0 : 1.0);
-            vec2 n2;
-            if (q.x > 0.0 || q.y > 0.0) n2 = sg * normalize(max(q, 0.0));
-            else n2 = (q.x > q.y) ? vec2(sg.x, 0.0) : vec2(0.0, sg.y);
-            float dl = dot(n2, vec2(-0.7071, -0.7071));
-      
-            float t = clamp(depth / bezel, 0.0, 1.0);
-            vec2 pm = c + (p - c) / uLook.z;
-            vec3 col;
-            float nz = 1.0, slope = 0.0;
-            if (t >= 1.0) {
-               // Flat interior: normal is (0,0,1), refraction offset is exactly zero for every channel,
-               // so one background fetch replaces three (and all the pow/sqrt below).
-               col = bg(pm);
-            } else {
-               float u = 1.0 - t; float u2 = u * u;
-               float f = max(1.0 - u2 * u2, 1e-5);
-               float s = sqrt(f), s4 = sqrt(s);            // f^0.5, f^0.25
-               float h = th * s4;                          // th * f^0.25
-               slope = th * (u2 * u) / (bezel * s * s4);   // th * u^3 * f^-0.75 / bezel
-               nz = inversesqrt(1.0 + slope * slope);
-               vec3 N = vec3(n2 * (slope * nz), nz);
-               if (uLook.y < 1e-4) {
-                  col = bg(pm + refr(N, ior, h, uMisc.x));
-               } else {
-                  col.r = bg(pm + refr(N, ior - uLook.y, h, uMisc.x)).r;
-                  col.g = bg(pm + refr(N, ior,           h, uMisc.x)).g;
-                  col.b = bg(pm + refr(N, ior + uLook.y, h, uMisc.x)).b;
+            vec3 bgAt(vec2 vp, float lp, float lv){
+               vec3 col = uUnderCol;
+               if (uLay.x > 0.5) col = texLod(uUnder, vp * uVpInv, lv).rgb;
+               vec4 pg = texLod(uTex, (vp + uScroll) * uTexInv, lp);
+               col = pg.rgb + col * (1.0 - pg.a);
+               if (uLay.y > 0.5) {
+                  vec4 ov = texLod(uOver, vp * uVpInv, lv);
+                  col = ov.rgb + col * (1.0 - ov.a);
                }
+               return col;
+            }
+            vec3 bg(vec2 pl){
+               vec2 vp = uPos + pl;
+               if (uBlur < 0.3) return bgAt(vp, 0.0, 0.0);
+               vec3 acc = vec3(0.0);
+               for (int i = 0; i < 12; i++)
+                  acc += bgAt(vp + uBlur * uTaps[i], uLod.x, uLod.y);
+               return acc / 12.0;
             }
       
-            // The canvas sits above the element's own background and fully covers it, so the background colour
-            // has to be painted here: over the refracted/blurred backdrop, under the rim highlight.
-            col = mix(col, uBg.rgb, uBg.a);
+            float sdRR(vec2 p, vec2 c, vec2 hs, float r){
+               vec2 q = abs(p - c) - (hs - r);
+               return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+            }
+            vec2 refr(vec3 N, float ior, float h, float slab){
+               vec3 R = refract(vec3(0.0, 0.0, -1.0), N, 1.0 / ior);
+               return R.xy * (h + slab) / max(-R.z, 1e-3);
+            }
+            void main(){
+               vec2 p = vec2(gl_FragCoord.x, uPx.y - gl_FragCoord.y) * uSize / uPx;
+               float aa = uSize.x / uPx.x;
+               vec2 hs = uSize * 0.5; vec2 c = hs;
+               float rad = uGeo.x, bezel = uGeo.y, th = uGeo.z, ior = uGeo.w;
+               float sd = sdRR(p, c, hs, rad);
+               if (sd > aa) { outColor = vec4(0.0); return; }
+               float depth = max(-sd, 0.0);
       
-            // Thin rim glint only (no Fresnel white wash, no bezel-wide specular), so the corners stay transparent.
-            float m = abs(dl);
-            float dir = m * sqrt(m) * (dl > 0.0 ? 1.0 : 0.65);
-            float line = exp(-depth * 0.7142857143);   // only the outermost few px
-            col += uLook.x * 0.25 * dir * line;
+               vec2 d = p - c; vec2 q = abs(d) - (hs - rad);
+               vec2 sg = vec2(d.x < 0.0 ? -1.0 : 1.0, d.y < 0.0 ? -1.0 : 1.0);
+               vec2 n2;
+               if (q.x > 0.0 || q.y > 0.0) n2 = sg * normalize(max(q, 0.0));
+               else n2 = (q.x > q.y) ? vec2(sg.x, 0.0) : vec2(0.0, sg.y);
+               float dl = dot(n2, vec2(-0.7071, -0.7071));
       
-            col = mix(col, vec3(1.0), uMisc.y);
-            float cov = clamp(0.5 - sd / aa, 0.0, 1.0);
-            outColor = vec4(clamp(col, 0.0, 1.0) * cov, cov);
-         }`;
+               float t = clamp(depth / bezel, 0.0, 1.0);
+               vec2 pm = c + (p - c) / uLook.z;
+               vec3 col;
+               if (t >= 1.0) {
+                  col = bg(pm);
+               } else {
+                  float u = 1.0 - t; float u2 = u * u;
+                  float f = max(1.0 - u2 * u2, 1e-5);
+                  float s = sqrt(f), s4 = sqrt(s);
+                  float h = th * s4;
+                  float slope = th * (u2 * u) / (bezel * s * s4);
+                  float nz = inversesqrt(1.0 + slope * slope);
+                  vec3 N = vec3(n2 * (slope * nz), nz);
+                  if (uLook.y < 1e-4) {
+                     col = bg(pm + refr(N, ior, h, uMisc.x));
+                  } else {
+                     col.r = bg(pm + refr(N, ior - uLook.y, h, uMisc.x)).r;
+                     col.g = bg(pm + refr(N, ior,           h, uMisc.x)).g;
+                     col.b = bg(pm + refr(N, ior + uLook.y, h, uMisc.x)).b;
+                  }
+               }
+      
+               col = mix(col, uBg.rgb, uBg.a);
+      
+               float m = abs(dl);
+               float dir = m * sqrt(m) * (dl > 0.0 ? 1.0 : 0.65);
+               float line = exp(-depth * 0.7142857143);
+               col += uLook.x * 0.25 * dir * line;
+      
+               col = mix(col, vec3(1.0), uMisc.y);
+               float cov = clamp(0.5 - sd / aa, 0.0, 1.0);
+               outColor = vec4(clamp(col, 0.0, 1.0) * cov, cov);
+            }`;
          const sh = (type, src) => {
             const s = gl.createShader(type);
             gl.shaderSource(s, src);
@@ -5368,7 +5360,6 @@
          const U = {};
          ['uSize', 'uPx', 'uPos', 'uScroll', 'uTexInv', 'uTex', 'uUnder', 'uOver', 'uGeo', 'uLook', 'uMisc', 'uLay', 'uVpInv', 'uUnderCol', 'uBlur', 'uLod', 'uTaps', 'uBg']
             .forEach(n => U[n] = gl.getUniformLocation(prog, n));
-         // Gaussian disc taps: constant for every pixel, so compute once instead of log/sqrt/cos/sin x36 per fragment.
          {
             const taps = new Float32Array(24);
             for (let i = 0; i < 12; i++) {
@@ -5389,8 +5380,6 @@
                .forEach(([k, v]) => gl.texParameteri(gl.TEXTURE_2D, k, v));
             return t;
          };
-         // Re-uses texture storage when the size is unchanged (texSubImage2D) and only builds mipmaps
-         // when some glass actually blurs (mips are only sampled in the blur path).
          const up = (unit, t, c, mip) => {
             gl.activeTexture(gl.TEXTURE0 + unit);
             gl.bindTexture(gl.TEXTURE_2D, t);
@@ -5417,25 +5406,21 @@
          gl.uniform1i(U.uTex, 0);
          gl.uniform1i(U.uUnder, 1);
          gl.uniform1i(U.uOver, 2);
-   
+      
          let cap = { x: 0, y: 0, w: 1, h: 1, tw: 1, th: 1 };
          let lay = { under: false, over: false, sp: 1, sv: 1, vw: 1, vh: 1, col: [1, 1, 1] };
          let texReady = false, texVer = 0, busy = false, pending = false, timer = 0, liveT = 0, hasSticky = false;
          let raf = 0, mipOn = false, mipAsk = false, lastSx = NaN, lastSy = NaN;
-         // stale = a snapshot was requested while nothing was visible, so it was skipped; it is taken
-         // as soon as a glass element becomes visible again.
          let stale = false;
          const PIXEL_BUDGET = 24e6;
-         // Glass this many px outside the viewport still counts as "visible" so it is already drawn when it
-         // scrolls in (avoids a blank frame). Set to 0 for strictly on-screen only.
          const PREROLL = 48;
+         const SLICE_MS = 8;
          const padX = () => 200;
          const padY = () => Math.max(600, innerHeight * 0.75);
          const DOC = document.documentElement;
          const docW = () => Math.max(DOC.scrollWidth, innerWidth);
          const docH = () => Math.max(DOC.scrollHeight, innerHeight);
-   
-         // ---- hoisted regexes / tables (were re-created inside hot functions) ----
+      
          const TRANSP = /rgba\(.*,\s*0\)$|transparent/;
          const SKIP = /^(SCRIPT|STYLE|LINK|META|TITLE|HEAD|NOSCRIPT|TEMPLATE|SVG)$/i;
          const SH_RE = /^(rgba?\([^)]*\)|#[0-9a-f]+|[a-z]+)\s+(-?[\d.]+)px\s+(-?[\d.]+)px\s*([\d.]+)?(?:px)?\s*(-?[\d.]+)?/i;
@@ -5450,9 +5435,19 @@
          const HAS_LS = typeof CanvasRenderingContext2D !== 'undefined' && 'letterSpacing' in CanvasRenderingContext2D.prototype;
          const RG = document.createRange();
          const ASC = new Map();
+         const TXT = new WeakMap();
          const CV = typeof Element !== 'undefined' && 'checkVisibility' in Element.prototype;
          const CV_OPTS = { checkOpacity: true, checkVisibilityCSS: true, visibilityProperty: true, contentVisibilityAuto: true, opacityProperty: true };
-   
+      
+         const yieldMain = (globalThis.scheduler && typeof scheduler.yield === 'function')
+            ? () => scheduler.yield()
+            : (() => {
+               const ch = new MessageChannel();
+               let res = null;
+               ch.port1.onmessage = () => { const r = res; res = null; if (r) r(); };
+               return () => new Promise(r => { res = r; ch.port2.postMessage(0); });
+            })();
+      
          const pageBg = () => { for (const e of [document.body, DOC]) {
             const c = getComputedStyle(e).backgroundColor;
             if (c && !TRANSP.test(c))
@@ -5469,7 +5464,6 @@
             const d = rgbCtx.getImageData(0, 0, 1, 1).data;
             return [d[0] / 255, d[1] / 255, d[2] / 255];
          };
-         // CSS colour -> [r,g,b,a] in 0..1 (straight alpha). Cached by string so the per-frame lookup is a Map hit.
          const bgCache = new Map();
          const parseColor = s => {
             let v = bgCache.get(s);
@@ -5487,7 +5481,7 @@
                   if (t.every(Number.isFinite))
                      v = t;
                }
-               if (!v) { // exotic colour spaces (oklch, color(display-p3 ...), ...): let the canvas resolve the rgb
+               if (!v) {
                   rgbCtx.clearRect(0, 0, 1, 1);
                   rgbCtx.fillStyle = s;
                   rgbCtx.fillRect(0, 0, 1, 1);
@@ -5529,7 +5523,7 @@
          function rrPath(c, x, y, w, h, r) {
             let [a, b, d, e] = r;
             c.beginPath();
-            if (!(a || b || d || e)) { // square corners: a plain rect is far cheaper than 4 arcTo calls
+            if (!(a || b || d || e)) {
                c.rect(x, y, w, h);
                return;
             }
@@ -5570,28 +5564,20 @@
             });
             return g;
          }
-   
-         // ops = list the element paints into. st = { pend, under, over, sticky, preg, vreg }.
-         // tf  = an ancestor makes fixed descendants behave like absolute (transform/filter/...).
-         // inFx = we are already inside a viewport-fixed subtree (ops is then a viewport-space list).
-         // cs is passed in (computed once by the parent while ordering children).
+      
          function walk(el, cs, ops, st, pa, tf, inFx) {
             if (cs.display === 'none')
                return;
             const pos = cs.position;
             if (!inFx && !tf && pos === 'fixed') {
-               // Viewport-fixed content goes to its own viewport-space layer so it doesn't slide with the page.
                const z = parseInt(cs.zIndex);
                return walk(el, cs, z < 0 ? st.under : st.over, st, pa, tf, true);
             }
             if (pos === 'sticky')
                st.sticky = true;
             const alpha = pa * (parseFloat(cs.opacity) || 0);
-            if (alpha < 0.002) // whole subtree is invisible
+            if (alpha < 0.002)
                return;
-            const ntf = tf || cs.transform !== 'none' || cs.perspective !== 'none' || cs.filter !== 'none'
-               || (!!cs.backdropFilter && cs.backdropFilter !== 'none') || /paint|layout|strict|content/.test(cs.contain)
-               || /transform|perspective|filter/.test(cs.willChange);
             const r = el.getBoundingClientRect();
             const root = el === DOC || el === document.body;
             const x = r.left, y = r.top, w = r.width, h = r.height;
@@ -5609,7 +5595,7 @@
                      const ox = parseFloat(m[2]), oy = parseFloat(m[3]), bl = parseFloat(m[4]) || 0, sp = parseFloat(m[5]) || 0, col = m[1];
                      const ext = Math.max(Math.abs(ox), Math.abs(oy)) + bl + Math.abs(sp) + 2;
                      if (x - ext > reg.r || x + w + ext < reg.l || y - ext > reg.b || y + h + ext < reg.t)
-                        continue; // shadow can't reach the captured area
+                        continue;
                      rad = rad || radii(cs, w, h);
                      const srad = sp ? rad.map(q => q + sp) : rad;
                      ops.push((c, S) => {
@@ -5758,10 +5744,11 @@
                const rr = rad;
                ops.push(c => { c.save(); rrPath(c, x, y, w, h, rr); c.clip(); });
             }
-            // Children: one getComputedStyle per child (shared with the recursive call), and the z-order sort
-            // only happens when some child actually has a non-zero z-index.
             const kids = el.childNodes, n = kids.length;
             if (n) {
+               const ntf = tf || cs.transform !== 'none' || cs.perspective !== 'none' || cs.filter !== 'none'
+                  || (!!cs.backdropFilter && cs.backdropFilter !== 'none') || /paint|layout|strict|content/.test(cs.contain)
+                  || /transform|perspective|filter/.test(cs.willChange);
                const css = new Array(n);
                let zs = null;
                for (let i = 0; i < n; i++) {
@@ -5804,30 +5791,58 @@
             const s = node.nodeValue;
             if (!NONWS.test(s))
                return;
-            // One rect for the whole node: skip per-word layout queries for text far outside the capture region.
             RG.selectNodeContents(node);
             const br = RG.getBoundingClientRect();
             if (br.right < reg.l - 64 || br.left > reg.r + 64 || br.bottom < reg.t - 64 || br.top > reg.b + 64)
                return;
             const font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`, tt = cs.textTransform, color = cs.color;
             const ls = cs.letterSpacing === 'normal' ? '0px' : cs.letterSpacing;
-            const words = [];
-            let m;
-            WORD.lastIndex = 0;
-            while ((m = WORD.exec(s))) {
-               RG.setStart(node, m.index);
-               RG.setEnd(node, m.index + m[0].length);
-               const rc = RG.getClientRects()[0];
-               if (!rc)
-                  continue;
-               let t = m[0];
-               if (tt === 'uppercase')
-                  t = t.toUpperCase();
-               else if (tt === 'lowercase')
-                  t = t.toLowerCase();
-               else if (tt === 'capitalize')
-                  t = t[0].toUpperCase() + t.slice(1);
-               words.push([t, rc.left, rc.top, rc.height]);
+            const key = font + '|' + tt + '|' + ls + '|' + cs.wordSpacing + '|' + cs.textAlign;
+            const bx = br.left, by = br.top;
+            const lr = RG.getClientRects(), ln = lr.length;
+            let words = null;
+            const cached = TXT.get(node);
+            if (cached && cached.s === s && cached.key === key && cached.n === ln) {
+               const sg = cached.sig;
+               let same = true;
+               for (let i = 0; i < ln; i++) {
+                  const q = lr[i], o = i * 4;
+                  if (Math.abs(q.width - sg[o]) > .05 || Math.abs(q.height - sg[o + 1]) > .05 || Math.abs(q.left - bx - sg[o + 2]) > .05 || Math.abs(q.top - by - sg[o + 3]) > .05) {
+                     same = false;
+                     break;
+                  }
+               }
+               if (same)
+                  words = cached.words;
+            }
+            if (!words) {
+               words = [];
+               let m;
+               WORD.lastIndex = 0;
+               while ((m = WORD.exec(s))) {
+                  RG.setStart(node, m.index);
+                  RG.setEnd(node, m.index + m[0].length);
+                  const rc = RG.getClientRects()[0];
+                  if (!rc)
+                     continue;
+                  let t = m[0];
+                  if (tt === 'uppercase')
+                     t = t.toUpperCase();
+                  else if (tt === 'lowercase')
+                     t = t.toLowerCase();
+                  else if (tt === 'capitalize')
+                     t = t[0].toUpperCase() + t.slice(1);
+                  words.push([t, rc.left - bx, rc.top - by, rc.height]);
+               }
+               const sig = new Float64Array(ln * 4);
+               for (let i = 0; i < ln; i++) {
+                  const q = lr[i], o = i * 4;
+                  sig[o] = q.width;
+                  sig[o + 1] = q.height;
+                  sig[o + 2] = q.left - bx;
+                  sig[o + 3] = q.top - by;
+               }
+               TXT.set(node, { s, key, n: ln, sig, words });
             }
             if (!words.length)
                return;
@@ -5846,7 +5861,6 @@
                   c.shadowOffsetY = parseFloat(tm[3]) * S;
                   c.shadowBlur = (parseFloat(tm[4]) || 0) * S;
                }
-               // font ascent is identical for every word of this node (and cached per font per capture)
                let asc = ASC.get(font);
                if (asc === undefined) {
                   asc = c.measureText('M').fontBoundingBoxAscent;
@@ -5856,13 +5870,12 @@
                }
                for (let i = 0; i < words.length; i++) {
                   const wd = words[i];
-                  c.fillText(wd[0], wd[1], wd[2] + (asc !== null ? asc : wd[3] * 0.8));
+                  c.fillText(wd[0], bx + wd[1], by + wd[2] + (asc !== null ? asc : wd[3] * 0.8));
                }
                c.restore();
             });
          }
-   
-         // Reused canvases: avoids allocating (and later GC-ing) up to ~96 MB of pixels on every capture.
+      
          const pageCv = document.createElement('canvas');
          const vpCv = [document.createElement('canvas'), document.createElement('canvas')];
          const prep = (cv, w, h) => {
@@ -5878,9 +5891,20 @@
             }
             return cv;
          };
+         // Paints recorded ops in ~SLICE_MS chunks, yielding to the browser in between.
+         // Never yields when the viewport is close to leaving the current texture, so there is no edge smear.
+         async function runOps(list, g, s) {
+            let t0 = performance.now();
+            for (let i = 0; i < list.length; i++) {
+               list[i](g, s);
+               if ((i & 31) === 31 && performance.now() - t0 > SLICE_MS) {
+                  if (texReady && !nearEdge())
+                     await yieldMain();
+                  t0 = performance.now();
+               }
+            }
+         }
          async function renderPage(x, y, w, h, scale) {
-            // Everything that depends on scroll/viewport is read here, in the same tick as the DOM walk,
-            // so the recorded rects and the transform below always agree.
             const wsx = scrollX, wsy = scrollY, vw = innerWidth, vh = innerHeight;
             const st = {
                pend: [], under: [], over: [], sticky: false,
@@ -5896,10 +5920,9 @@
             const page = prep(pageCv, Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)));
             const g = page.getContext('2d');
             g.setTransform(scale, 0, 0, scale, (wsx - x) * scale, (wsy - y) * scale);
-            for (let i = 0; i < ops.length; i++)
-               ops[i](g, scale);
+            await runOps(ops, g, scale);
             const vs = Math.min(devicePixelRatio || 1, 2, MAXT / vw, MAXT / vh);
-            const mkVp = (list, fill, idx) => {
+            const mkVp = async (list, fill, idx) => {
                if (!list.length)
                   return null;
                const c = prep(vpCv[idx], Math.max(1, Math.round(vw * vs)), Math.max(1, Math.round(vh * vs)));
@@ -5911,14 +5934,13 @@
                   q.fillRect(0, 0, c.width, c.height);
                }
                q.setTransform(vs, 0, 0, vs, 0, 0);
-               for (let i = 0; i < list.length; i++)
-                  list[i](q, vs);
+               await runOps(list, q, vs);
                return c;
             };
-            return { page, under: mkVp(st.under, true, 0), over: mkVp(st.over, false, 1), vs, col };
+            const under = await mkVp(st.under, true, 0);
+            const over = await mkVp(st.over, false, 1);
+            return { page, under, over, vs, col };
          }
-         // True when the viewport is getting close to the edge of the captured region
-         // (and that edge isn't just the edge of the page). Layout is only queried when actually near an edge.
          function nearEdge() {
             if (!texReady)
                return false;
@@ -5935,7 +5957,7 @@
                return false;
             for (const [el, it] of items) {
                if (it.vis === false)
-                  continue; // hidden glass doesn't need mipmaps
+                  continue;
                if (!it.st)
                   readStyle(el, it);
                if (blurOf(it) > 0)
@@ -5949,14 +5971,7 @@
             gl.uniform2f(U.uVpInv, 1 / lay.vw, 1 / lay.vh);
             gl.uniform3fv(U.uUnderCol, lay.col);
          }
-   
-         // ================= visibility =================
-         // A glass element is only refreshed (GL redraw and page snapshot) when it can actually be seen:
-         //  - it has a box (not display:none itself or through a parent, not zero-sized)
-         //  - not visibility:hidden / opacity:0 / content-visibility:hidden (self or ancestors)
-         //  - inside the viewport (plus PREROLL) and not clipped away by a scrolling/overflow ancestor
-         //  - not completely covered by opaque elements stacked above it
-         //  - the tab itself is visible
+      
          const alphaOf = c => {
             if (!c || c === 'transparent')
                return 0;
@@ -5970,9 +5985,8 @@
             m = /\/\s*([\d.]+%?)\s*\)$/.exec(c);
             if (m)
                return m[1].endsWith('%') ? parseFloat(m[1]) / 100 : parseFloat(m[1]);
-            return /^(color|lab|lch|oklab|oklch|hsl|hwb)/.test(c) ? 1 : 0; // unknown format => treat as see-through (safe)
+            return /^(color|lab|lch|oklab|oklch|hsl|hwb)/.test(c) ? 1 : 0;
          };
-         // Does this element fully hide whatever is behind it at the point it was hit-tested?
          const covers = (c, memo) => {
             let v = memo.get(c);
             if (v !== undefined)
@@ -5993,8 +6007,6 @@
             memo.set(c, v);
             return v;
          };
-         // True only if every sample point inside the visible part of the element is under an opaque element.
-         // Anything unclear (element not hit-testable, any uncovered sample) counts as visible.
          function occluded(el, r, it) {
             const vw = innerWidth, vh = innerHeight;
             const x0 = Math.max(r.left, 0), y0 = Math.max(r.top, 0), x1 = Math.min(r.right, vw), y1 = Math.min(r.bottom, vh);
@@ -6003,9 +6015,14 @@
             const hx = r.width / 2, hy = r.height / 2, cx = r.left + hx, cy = r.top + hy;
             const rv = it.st.rv, rn = parseFloat(rv) || 0;
             const rad = Math.min(rv.includes('%') ? rn * Math.min(r.width, r.height) / 100 : rn, hx, hy);
-            // pointer-events:none glass is common; force hit-testing on for this synchronous probe only.
-            const es = el.style, pv = es.getPropertyValue('pointer-events'), pp = es.getPropertyPriority('pointer-events');
-            es.setProperty('pointer-events', 'auto', 'important');
+            // Hit-testing skips pointer-events:none, so it is forced on only when the glass actually has it off.
+            const force = it.st.pe, es = el.style;
+            let pv = '', pp = '';
+            if (force) {
+               pv = es.getPropertyValue('pointer-events');
+               pp = es.getPropertyPriority('pointer-events');
+               es.setProperty('pointer-events', 'auto', 'important');
+            }
             const memo = new Map();
             let tested = 0, hidden = true;
             try {
@@ -6014,7 +6031,7 @@
                      const px = x0 + (x1 - x0) * (0.1 + 0.2 * i), py = y0 + (y1 - y0) * (0.1 + 0.2 * j);
                      const qx = Math.abs(px - cx) - (hx - rad), qy = Math.abs(py - cy) - (hy - rad);
                      if (qx > 0 && qy > 0 && qx * qx + qy * qy > rad * rad)
-                        continue; // sample is outside the rounded shape
+                        continue;
                      const stack = document.elementsFromPoint(px, py);
                      let ei = -1;
                      for (let k = 0; k < stack.length; k++)
@@ -6040,18 +6057,17 @@
                   }
             }
             finally {
-               if (pv)
-                  es.setProperty('pointer-events', pv, pp);
-               else
-                  es.removeProperty('pointer-events');
+               if (force) {
+                  if (pv)
+                     es.setProperty('pointer-events', pv, pp);
+                  else
+                     es.removeProperty('pointer-events');
+               }
             }
             return hidden && tested > 0;
          }
-         // Returns the element's bounding rect if it is visible right now, otherwise null.
          function visRect(el, it, now) {
             const ow = el.offsetWidth, oh = el.offsetHeight, rend = ow > 0 && oh > 0;
-            // The IntersectionObserver reports asynchronously: when an element first gets a box, trust it for
-            // this frame so the glass doesn't pop in one frame late.
             if (rend && !it.rend)
                it.io = true;
             it.rend = rend;
@@ -6070,16 +6086,24 @@
                readStyle(el, it);
             if (!CV && (!it.st.vis || it.st.op < 0.01))
                return null;
-            // Occlusion probing is throttled: hit-tests are comparatively expensive.
             const moved = !(Math.abs(r.left - it.ox) <= 0.5 && Math.abs(r.top - it.oy) <= 0.5);
             const gap = it.occ ? (moved ? 33 : 100) : 400;
             if (now - it.occT >= gap) {
                it.occ = occluded(el, r, it);
-               it.occT = now;
+               it.occT = now - Math.random() * 30;
                it.ox = r.left;
                it.oy = r.top;
             }
-            return it.occ ? null : r;
+            if (it.occ)
+               return null;
+            it.ow = ow;
+            it.oh = oh;
+            const rc = it.rc;
+            rc[0] = r.left;
+            rc[1] = r.top;
+            rc[2] = r.right;
+            rc[3] = r.bottom;
+            return r;
          }
          function anyVisible() {
             if (document.hidden)
@@ -6090,13 +6114,12 @@
                   return true;
             return false;
          }
-   
+      
          async function capture() {
             if (busy) {
                pending = true;
                return;
             }
-            // Nothing to show -> don't pay for a snapshot. It is taken when something becomes visible (see frame()).
             if (!anyVisible()) {
                stale = true;
                return;
@@ -6122,7 +6145,7 @@
                const vc = R.under || R.over;
                cap = { x, y, w, h, tw: R.page.width / scale, th: R.page.height / scale };
                lay = { under: !!R.under, over: !!R.over, sp: scale, sv: R.vs, vw: vc ? vc.width / R.vs : 1, vh: vc ? vc.height / R.vs : 1, col: R.col };
-               setGlobals(); // per-capture uniforms are uploaded once here, not per item per frame
+               setGlobals();
                texReady = true;
                texVer++;
             }
@@ -6142,7 +6165,6 @@
          const schedule = (ms = 150) => { clearTimeout(timer); timer = setTimeout(capture, ms); };
          const list = t => typeof t === 'string' ? [...document.querySelectorAll(t)] : t instanceof Element ? [t] : [...(t || [])];
          const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => schedule()) : null;
-         // Tells us when glass is clipped away by overflow ancestors or scrolled out of view.
          const io = typeof IntersectionObserver !== 'undefined'
             ? new IntersectionObserver(es => { for (const e of es) { const it = items.get(e.target); if (it) it.io = e.isIntersecting; } }, { rootMargin: PREROLL + 'px', threshold: 0 })
             : null;
@@ -6175,11 +6197,12 @@
                el.prepend(canvas);
                el.setAttribute('data-lg-on', '');
                const ctx = canvas.getContext('2d');
-               ctx.globalCompositeOperation = 'copy'; // replaces the previous frame: no clearRect needed
+               ctx.globalCompositeOperation = 'copy';
                items.set(el, {
                   opts: o, canvas, ctx, saved, auto, st: null, dp: null, rvT: 0, rvW: 0, rvH: 0,
                   sg: new Float64Array(22).fill(Infinity), lk: new Float64Array(5).fill(Infinity), cs,
-                  vis: true, io: true, rend: false, occ: false, occT: -Infinity, ox: NaN, oy: NaN
+                  vis: true, io: true, rend: false, occ: false, occT: -Infinity, ox: NaN, oy: NaN,
+                  ow: 0, oh: 0, rc: new Float64Array(4)
                });
                if (ro)
                   ro.observe(el);
@@ -6252,20 +6275,29 @@
          }).observe(DOC, { subtree: true, childList: true, attributes: true, characterData: true });
          const inGlass = t => !!(t && t.nodeType === 1 && t.closest('[data-lg-on]'));
          let nsT = 0, nsTrail = 0;
-         // Something other than the window scrolled behind the glass: refresh the snapshot
-         // (throttled while scrolling, plus one final capture when it settles).
-         const nestedScroll = () => {
-            if (!nsT)
+         // True if a visible glass element is within reach (refraction + blur) of this scroller.
+         const nearGlass = t => {
+            const r = t.getBoundingClientRect(), m = 240;
+            for (const it of items.values()) {
+               if (!it.vis)
+                  continue;
+               const c = it.rc;
+               if (c[0] - m < r.right && c[2] + m > r.left && c[1] - m < r.bottom && c[3] + m > r.top)
+                  return true;
+            }
+            return false;
+         };
+         // Scrollers near glass refresh while scrolling (throttled); all others only refresh once after they settle.
+         const nestedScroll = t => {
+            if (!nsT && nearGlass(t))
                nsT = setTimeout(() => { nsT = 0; capture(); }, 90);
             clearTimeout(nsTrail);
             nsTrail = setTimeout(() => schedule(0), 140);
          };
          addEventListener('resize', () => schedule(200));
-         // Capture phase so we also see scroll events from nested scroll containers (they don't bubble).
          addEventListener('scroll', e => {
             const t = e.target;
             if (t === document || t === window || t === DOC || t === document.scrollingElement) {
-               // No re-capture while scrolling unless we're about to run out of texture.
                if (busy)
                   return;
                if (nearEdge())
@@ -6275,9 +6307,8 @@
                return;
             }
             if (t && t.nodeType === 1 && !inGlass(t))
-               nestedScroll();
+               nestedScroll(t);
          }, { passive: true, capture: true });
-         // Late-arriving content changes the snapshot: fonts, images, finished transitions/animations.
          if (document.fonts) {
             document.fonts.ready.then(() => schedule(0));
             if (document.fonts.addEventListener)
@@ -6286,8 +6317,6 @@
          addEventListener('load', () => schedule(50), true);
          addEventListener('transitionend', e => { if (!inGlass(e.target)) schedule(60); }, true);
          addEventListener('animationend', e => { if (!inGlass(e.target)) schedule(60); }, true);
-         // Computed style + data-attribute params are cached per item and refreshed on resize / every 250 ms
-         // (el.dataset and getComputedStyle were previously hit every frame).
          function readStyle(el, it) {
             const cs = getComputedStyle(el);
             const bf = cs.backdropFilter || cs.webkitBackdropFilter || '';
@@ -6302,19 +6331,19 @@
                rv: cs.borderTopLeftRadius,
                pad: /auto|scroll|overlay/.test(cs.overflowX + ' ' + cs.overflowY),
                blur: b !== undefined ? parseFloat(b) || 0 : (m ? parseFloat(m[1]) : 0),
-               vis: cs.visibility !== 'hidden' && cs.visibility !== 'collapse', // fallback when checkVisibility() is missing
-               op: parseFloat(cs.opacity)
+               vis: cs.visibility !== 'hidden' && cs.visibility !== 'collapse',
+               op: parseFloat(cs.opacity),
+               pe: cs.pointerEvents === 'none'
             };
          }
-         const SC = new Float64Array(22); // scratch signature, compared numerically (no per-frame string building)
+         const SC = new Float64Array(22);
          function frame() {
             raf = 0;
             if (!items.size)
-               return; // idle: stop the loop entirely; add() restarts it
+               return;
             const dpr = Math.min(devicePixelRatio || 1, 3), sx = scrollX - cap.x, sy = scrollY - cap.y, now = performance.now();
             let nvis = 0;
             for (const [el, it] of items) {
-               // Hidden / clipped / covered / display:none glass: no style reads, no GL work, no 2D copy.
                const r = visRect(el, it, now);
                if (!r) {
                   it.vis = false;
@@ -6324,7 +6353,7 @@
                nvis++;
                if (!texReady)
                   continue;
-               const ow = el.offsetWidth, oh = el.offsetHeight, o = it.opts;
+               const ow = it.ow, oh = it.oh, o = it.opts;
                if (!it.st || it.rvW !== ow || it.rvH !== oh || now - it.rvT > 250) {
                   readStyle(el, it);
                   it.rvT = now;
@@ -6332,8 +6361,6 @@
                   it.rvH = oh;
                }
                const stl = it.st, dp = it.dp, pad = stl.pad, cl = el.clientLeft, ct = el.clientTop;
-               // Scrollable elements: the canvas covers the padding box and is counter-offset by the
-               // element's own scroll, so it stays put while the content scrolls over it.
                const lw = pad ? el.clientWidth : ow, lh = pad ? el.clientHeight : oh;
                if (!lw || !lh)
                   continue;
@@ -6358,7 +6385,7 @@
                   cst.borderRadius = pad ? rad + 'px' : 'inherit';
                }
                const blur = blurOf(it);
-               if (blur > 0 && !mipOn && !mipAsk) { // a blur showed up after the last capture: rebuild with mipmaps
+               if (blur > 0 && !mipOn && !mipAsk) {
                   mipAsk = true;
                   schedule(0);
                }
@@ -6384,8 +6411,6 @@
                SC[15] = mag;
                SC[16] = slab;
                SC[17] = tint;
-               // Live computed style read each frame (cheap string read, parse is cached) so background
-               // transitions/hover changes animate smoothly instead of updating at the 250 ms style refresh.
                const bc = parseColor(it.cs.backgroundColor);
                SC[18] = bc[0];
                SC[19] = bc[1];
@@ -6409,9 +6434,9 @@
                if (it.canvas.width !== w || it.canvas.height !== h) {
                   it.canvas.width = w;
                   it.canvas.height = h;
-                  it.ctx.globalCompositeOperation = 'copy'; // resizing resets 2D state
+                  it.ctx.globalCompositeOperation = 'copy';
                }
-               gl.viewport(0, 0, w, h); // the fullscreen triangle writes every pixel, so no gl.clear needed
+               gl.viewport(0, 0, w, h);
                if (sx !== lastSx || sy !== lastSy) {
                   gl.uniform2f(U.uScroll, sx, sy);
                   lastSx = sx;
@@ -6430,7 +6455,6 @@
                gl.drawArrays(gl.TRIANGLES, 0, 3);
                it.ctx.drawImage(glc, 0, glc.height - h, w, h, 0, 0, w, h);
             }
-            // A snapshot was skipped while everything was hidden: take it now that something is visible.
             if (stale && nvis) {
                stale = false;
                schedule(0);
